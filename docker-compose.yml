@@ -1,0 +1,113 @@
+# ==============================================================================
+# docker-compose.yml
+# Apache Airflow 2.9.1 dengan LocalExecutor + Docker
+#
+# CARA PAKAI:
+#   1. Pastikan Docker Desktop sudah running
+#   2. docker compose up airflow-init   (sekali saja — init database + user)
+#   3. docker compose up -d             (jalankan semua service)
+#   4. Buka http://localhost:8080
+#      Username: admin | Password: admin
+# ==============================================================================
+
+x-airflow-common: &airflow-common
+  build: .
+  image: ecommerce-airflow:2.9.1
+  environment:
+    # Airflow Core
+    &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+
+    # Database Airflow (metadata)
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres-airflow:5432/airflow
+
+    # API + Webserver
+    AIRFLOW__API__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-ecommerce-portfolio-secret-key-2024}
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-ecommerce-portfolio-secret-key-2024}
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+
+    # Admin user (Airflow 3.x — dibuat otomatis oleh standalone)
+    _AIRFLOW_WWW_USER_CREATE: "true"
+    _AIRFLOW_WWW_USER_USERNAME: admin
+    _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin}
+    _AIRFLOW_WWW_USER_FIRSTNAME: Admin
+    _AIRFLOW_WWW_USER_LASTNAME: User
+    _AIRFLOW_WWW_USER_EMAIL: admin@example.com
+    _AIRFLOW_WWW_USER_ROLE: Admin
+
+    # Python Path — agar 'from etl.extract import ...' bisa diimport
+    PYTHONPATH: /opt/airflow
+
+    # Google BigQuery
+    GOOGLE_APPLICATION_CREDENTIALS: /opt/airflow/key.json
+
+    # PostgreSQL DATA kamu di host machine
+    # host.docker.internal = alamat host dari dalam Docker container
+    DB_USER: ${DB_USER:-admin}
+    DB_PASSWORD: ${DB_PASSWORD:-admin}
+    DB_HOST: ${DB_HOST:-host.docker.internal}
+    DB_PORT: "${DB_PORT:-5432}"
+    DB_NAME: ${DB_NAME:-thelook_ecommerce}
+
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./src/back_end/etl:/opt/airflow/etl
+    - ./src/back_end/config:/opt/airflow/config
+    - ./key.json:/opt/airflow/key.json
+    - ./.env:/opt/airflow/.env
+    - ./data:/opt/airflow/data
+    - ./scripts:/opt/airflow/scripts
+    - airflow-logs:/opt/airflow/logs
+  depends_on:
+    postgres-airflow:
+      condition: service_healthy
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
+services:
+  # PostgreSQL untuk metadata Airflow (port 5433 agar tidak crash dengan PG kamu di 5432)
+  postgres-airflow:
+    image: postgres:15
+    container_name: airflow-metadata-db
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-airflow-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-U", "airflow" ]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  # Airflow Init — jalankan SEKALI untuk setup DB dan user
+  airflow-init:
+    <<: *airflow-common
+    container_name: airflow-init
+    entrypoint: [ "/bin/bash", "/opt/airflow/scripts/init_airflow.sh" ]
+    restart: "no"
+
+  # Airflow Standalone — menjalankan webserver + scheduler + api-server sekaligus
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: airflow-webserver
+    command: standalone
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: [ "CMD", "curl", "--fail", "http://localhost:8080/api/v1/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+volumes:
+  postgres-airflow-data:
+  airflow-logs:
