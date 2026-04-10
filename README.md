@@ -78,8 +78,8 @@ customer_intelligence/
 Clone the repository and install dependencies as a local package to resolve Python path issues automatically:
 
 ```bash
-git clone https://github.com/your-username/customer-intelligence.git
-cd customer-intelligence
+git clone https://github.com/Rxseboy/E-Commerce-Customer-Intelligence-System.git
+cd E-Commerce-Customer-Intelligence-System
 
 # Optional but Recommended: Initialize and activate a virtual environment
 python -m venv venv
