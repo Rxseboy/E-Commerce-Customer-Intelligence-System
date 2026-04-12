@@ -108,6 +108,75 @@ services:
       start_period: 60s
     restart: unless-stopped
 
+  # ==============================================================================
+  # 🌐 FASTAPI BACKEND
+  # ==============================================================================
+  api:
+    build: .
+    container_name: customer-intelligence-api
+    command: ["uvicorn", "src.back_end.api.main:app", "--host", "0.0.0.0", "--port", "10000"]
+    ports:
+      - "10000:10000"
+    environment:
+      - GOOGLE_APPLICATION_CREDENTIALS=/opt/airflow/key.json
+      - DB_USER=${DB_USER:-postgres}
+      - DB_PASSWORD=${DB_PASSWORD:-admin}
+      - DB_HOST=${DB_HOST:-postgres-datawarehouse}     # Mengarah ke DB lokal jika Supabase tidak digunakan
+      - DB_PORT=${DB_PORT:-5432}
+      - DB_NAME=${DB_NAME:-thelook_ecommerce}
+    volumes:
+      - ./key.json:/opt/airflow/key.json
+      - ./.env:/opt/airflow/.env
+      - ./data:/opt/airflow/data
+      - ./models:/opt/airflow/models
+      - ./src:/opt/airflow/src
+    restart: unless-stopped
+
+  # ==============================================================================
+  # 📊 STREAMLIT DASHBOARD
+  # ==============================================================================
+  dashboard:
+    build: .
+    container_name: customer-intelligence-dashboard
+    command: ["streamlit", "run", "src/front_end/dashboard.py", "--server.port=8501", "--server.address=0.0.0.0"]
+    ports:
+      - "8501:8501"
+    environment:
+      - GOOGLE_APPLICATION_CREDENTIALS=/opt/airflow/key.json
+      - DB_USER=${DB_USER:-postgres}
+      - DB_PASSWORD=${DB_PASSWORD:-admin}
+      - DB_HOST=${DB_HOST:-postgres-datawarehouse}
+      - DB_PORT=${DB_PORT:-5432}
+      - DB_NAME=${DB_NAME:-thelook_ecommerce}
+    depends_on:
+      - api
+    volumes:
+      - ./key.json:/opt/airflow/key.json
+      - ./.env:/opt/airflow/.env
+      - ./data:/opt/airflow/data
+      - ./models:/opt/airflow/models
+      - ./src:/opt/airflow/src
+    restart: unless-stopped
+
+  # ==============================================================================
+  # 🗄️ LOCAL DATA WAREHOUSE (Opsional)
+  # Jika Anda menggunakan ".env" Opsi 2, database akan ditaruh di dalam container ini.
+  # Jika menggunakan Supabase, container ini tidak akan terpakai oleh Airflow.
+  # ==============================================================================
+  postgres-datawarehouse:
+    image: postgres:15
+    container_name: postgres-datawarehouse
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-admin}
+      POSTGRES_DB: ${DB_NAME:-thelook_ecommerce}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-warehouse-data:/var/lib/postgresql/data
+    restart: unless-stopped
+
 volumes:
   postgres-airflow-data:
   airflow-logs:
+  postgres-warehouse-data:
