@@ -151,6 +151,11 @@ def load_rfm(_eng, d1, d2):
         df = pd.DataFrame(res.fetchall(), columns=res.keys())
     if df.empty:
         return df
+    
+    df["monetary"] = df["monetary"].astype(float)
+    df["frequency"] = df["frequency"].astype(float)
+    df["recency"] = df["recency"].astype(float)
+
     df["r_score"] = pd.qcut(df["recency"], q=5, labels=[5,4,3,2,1], duplicates="drop").astype(float).astype(int)
     df["f_score"] = pd.qcut(df["frequency"].rank(method="first"), q=5, labels=[1,2,3,4,5], duplicates="drop").astype(float).astype(int)
     df["m_score"] = pd.qcut(df["monetary"].rank(method="first"), q=5, labels=[1,2,3,4,5], duplicates="drop").astype(float).astype(int)
