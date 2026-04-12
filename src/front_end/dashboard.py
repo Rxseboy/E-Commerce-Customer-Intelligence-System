@@ -93,7 +93,8 @@ def load_kpis(_eng, d1, d2):
         WHERE order_date BETWEEN :d1 AND :d2
           AND status NOT IN ('Cancelled','Returned')
     """)
-    return pd.read_sql(q, _eng, params={"d1": d1, "d2": d2}).iloc[0]
+    with _eng.connect() as conn:
+        return pd.read_sql(q, conn, params={"d1": d1, "d2": d2}).iloc[0]
 
 
 @st.cache_data(ttl=3600)
@@ -108,7 +109,8 @@ def load_trend(_eng, d1, d2, gran):
           AND status NOT IN ('Cancelled','Returned')
         GROUP BY 1 ORDER BY 1
     """)
-    return pd.read_sql(q, _eng, params={"d1": d1, "d2": d2})
+    with _eng.connect() as conn:
+        return pd.read_sql(q, conn, params={"d1": d1, "d2": d2})
 
 
 @st.cache_data(ttl=3600)
@@ -119,7 +121,8 @@ def load_status(_eng, d1, d2):
         FROM fact_orders WHERE order_date BETWEEN :d1 AND :d2
         GROUP BY status ORDER BY revenue DESC
     """)
-    return pd.read_sql(q, _eng, params={"d1": d1, "d2": d2})
+    with _eng.connect() as conn:
+        return pd.read_sql(q, conn, params={"d1": d1, "d2": d2})
 
 
 @st.cache_data(ttl=3600)
@@ -140,7 +143,8 @@ def load_rfm(_eng, d1, d2):
         FROM base b
         LEFT JOIN dim_customers dc ON b.customer_id = dc.customer_id
     """)
-    df = pd.read_sql(q, _eng, params={"d1": d1, "d2": d2})
+    with _eng.connect() as conn:
+        df = pd.read_sql(q, conn, params={"d1": d1, "d2": d2})
     if df.empty:
         return df
     df["r_score"] = pd.qcut(df["recency"], q=5, labels=[5,4,3,2,1], duplicates="drop").astype(float).astype(int)
@@ -172,7 +176,8 @@ def load_products(_eng, d1, d2):
         GROUP BY dp.name, dp.category, dp.brand
         ORDER BY revenue DESC LIMIT 25
     """)
-    return pd.read_sql(q, _eng, params={"d1": d1, "d2": d2})
+    with _eng.connect() as conn:
+        return pd.read_sql(q, conn, params={"d1": d1, "d2": d2})
 
 
 @st.cache_data(ttl=3600)
@@ -188,7 +193,8 @@ def load_categories(_eng, d1, d2):
           AND fo.status NOT IN ('Cancelled','Returned')
         GROUP BY dp.category ORDER BY revenue DESC
     """)
-    return pd.read_sql(q, _eng, params={"d1": d1, "d2": d2})
+    with _eng.connect() as conn:
+        return pd.read_sql(q, conn, params={"d1": d1, "d2": d2})
 
 
 # ── HELPERS ───────────────────────────────────────────────────────────────────
