@@ -94,7 +94,8 @@ def load_kpis(_eng, d1, d2):
           AND status NOT IN ('Cancelled','Returned')
     """)
     with _eng.connect() as conn:
-        return pd.read_sql(q, conn, params={"d1": d1, "d2": d2}).iloc[0]
+        res = conn.execute(q, {"d1": d1, "d2": d2})
+        return pd.DataFrame(res.fetchall(), columns=res.keys()).iloc[0]
 
 
 @st.cache_data(ttl=3600)
@@ -110,7 +111,8 @@ def load_trend(_eng, d1, d2, gran):
         GROUP BY 1 ORDER BY 1
     """)
     with _eng.connect() as conn:
-        return pd.read_sql(q, conn, params={"d1": d1, "d2": d2})
+        res = conn.execute(q, {"d1": d1, "d2": d2})
+        return pd.DataFrame(res.fetchall(), columns=res.keys())
 
 
 @st.cache_data(ttl=3600)
@@ -122,7 +124,8 @@ def load_status(_eng, d1, d2):
         GROUP BY status ORDER BY revenue DESC
     """)
     with _eng.connect() as conn:
-        return pd.read_sql(q, conn, params={"d1": d1, "d2": d2})
+        res = conn.execute(q, {"d1": d1, "d2": d2})
+        return pd.DataFrame(res.fetchall(), columns=res.keys())
 
 
 @st.cache_data(ttl=3600)
@@ -144,7 +147,8 @@ def load_rfm(_eng, d1, d2):
         LEFT JOIN dim_customers dc ON b.customer_id = dc.customer_id
     """)
     with _eng.connect() as conn:
-        df = pd.read_sql(q, conn, params={"d1": d1, "d2": d2})
+        res = conn.execute(q, {"d1": d1, "d2": d2})
+        df = pd.DataFrame(res.fetchall(), columns=res.keys())
     if df.empty:
         return df
     df["r_score"] = pd.qcut(df["recency"], q=5, labels=[5,4,3,2,1], duplicates="drop").astype(float).astype(int)
@@ -177,7 +181,8 @@ def load_products(_eng, d1, d2):
         ORDER BY revenue DESC LIMIT 25
     """)
     with _eng.connect() as conn:
-        return pd.read_sql(q, conn, params={"d1": d1, "d2": d2})
+        res = conn.execute(q, {"d1": d1, "d2": d2})
+        return pd.DataFrame(res.fetchall(), columns=res.keys())
 
 
 @st.cache_data(ttl=3600)
@@ -194,7 +199,8 @@ def load_categories(_eng, d1, d2):
         GROUP BY dp.category ORDER BY revenue DESC
     """)
     with _eng.connect() as conn:
-        return pd.read_sql(q, conn, params={"d1": d1, "d2": d2})
+        res = conn.execute(q, {"d1": d1, "d2": d2})
+        return pd.DataFrame(res.fetchall(), columns=res.keys())
 
 
 # ── HELPERS ───────────────────────────────────────────────────────────────────
