@@ -90,7 +90,7 @@ def load_kpis(_eng, d1, d2):
             COUNT(DISTINCT customer_id)                                                     AS customers,
             ROUND(CAST(SUM(sale_price)/NULLIF(COUNT(DISTINCT order_id),0) AS numeric), 2)  AS aov
         FROM fact_orders
-        WHERE order_date BETWEEN :d1 AND :d2
+        WHERE order_date >= CAST(:d1 AS DATE) AND order_date < (CAST(:d2 AS DATE) + INTERVAL '1 day')
           AND status NOT IN ('Cancelled','Returned')
     """)
     with _eng.connect() as conn:
@@ -106,7 +106,7 @@ def load_trend(_eng, d1, d2, gran):
                ROUND(SUM(sale_price)::numeric,2) AS revenue,
                COUNT(DISTINCT order_id)           AS orders
         FROM fact_orders
-        WHERE order_date BETWEEN :d1 AND :d2
+        WHERE order_date >= CAST(:d1 AS DATE) AND order_date < (CAST(:d2 AS DATE) + INTERVAL '1 day')
           AND status NOT IN ('Cancelled','Returned')
         GROUP BY 1 ORDER BY 1
     """)
@@ -120,7 +120,7 @@ def load_status(_eng, d1, d2):
     q = text("""
         SELECT status, COUNT(*) AS cnt,
                ROUND(SUM(sale_price)::numeric,2) AS revenue
-        FROM fact_orders WHERE order_date BETWEEN :d1 AND :d2
+        FROM fact_orders WHERE order_date >= CAST(:d1 AS DATE) AND order_date < (CAST(:d2 AS DATE) + INTERVAL '1 day')
         GROUP BY status ORDER BY revenue DESC
     """)
     with _eng.connect() as conn:
@@ -137,7 +137,7 @@ def load_rfm(_eng, d1, d2):
                    COUNT(DISTINCT order_id)             AS frequency,
                    ROUND(SUM(sale_price)::numeric,2)   AS monetary
             FROM fact_orders
-            WHERE order_date BETWEEN :d1 AND :d2
+            WHERE order_date >= CAST(:d1 AS DATE) AND order_date < (CAST(:d2 AS DATE) + INTERVAL '1 day')
               AND status NOT IN ('Cancelled','Returned')
             GROUP BY customer_id
         )
@@ -175,7 +175,7 @@ def load_products(_eng, d1, d2):
                COUNT(*)                               AS units
         FROM fact_orders fo
         JOIN dim_products dp ON fo.product_id = dp.product_id
-        WHERE fo.order_date BETWEEN :d1 AND :d2
+        WHERE fo.order_date >= CAST(:d1 AS DATE) AND fo.order_date < (CAST(:d2 AS DATE) + INTERVAL '1 day')
           AND fo.status NOT IN ('Cancelled','Returned')
         GROUP BY dp.name, dp.category, dp.brand
         ORDER BY revenue DESC LIMIT 25
@@ -194,7 +194,7 @@ def load_categories(_eng, d1, d2):
                ROUND(AVG(fo.sale_price)::numeric,2) AS avg_price
         FROM fact_orders fo
         JOIN dim_products dp ON fo.product_id = dp.product_id
-        WHERE fo.order_date BETWEEN :d1 AND :d2
+        WHERE fo.order_date >= CAST(:d1 AS DATE) AND fo.order_date < (CAST(:d2 AS DATE) + INTERVAL '1 day')
           AND fo.status NOT IN ('Cancelled','Returned')
         GROUP BY dp.category ORDER BY revenue DESC
     """)
@@ -244,19 +244,40 @@ def ins(icon, title, text, color=None):
 
 
 # ── SIDEBAR ───────────────────────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown("""
-    <div style='text-align:center;padding:20px 0 10px'>
-      <span style='font-size:2.5rem'>🛍️</span>
-      <div style='font-size:1.05rem;font-weight:700;color:#00B4D8;margin-top:8px'>Customer Intelligence</div>
-      <div style='font-size:0.75rem;color:#8B949E'>thelook eCommerce Analytics</div>
-    </div><hr style='border-color:#21262D;margin:12px 0'>
-    """, unsafe_allow_html=True)
+# ── ENGINE & DATE BOUNDS ─────────────────────────────────────────────────────
+try:
+    engine = get_engine()
+except Exception as e:
+    st.error(f"❌ DB connection failed: {e}")
+    st.stop()
 
+@st.cache_data(ttl=3600)
+def get_date_bounds(_eng):
+    try:
+        with _eng.connect() as conn:
+            res = conn.execute(text("SELECT MIN(order_date)::date, MAX(order_date)::date FROM fact_orders"))
+            bd = res.fetchone()
+            if bd and bd[0] and bd[1]:
+                return bd[0], bd[1]
+    except Exception:
+        pass
+    return date(2022, 1, 1), date.today()
+
+min_dt, max_dt = get_date_bounds(engine)
+
+st.sidebar.markdown("""
+<div style='text-align:center;margin-bottom:16px'>
+  <span style='font-size:2.5rem'>🛍️</span>
+  <div style='font-size:1.05rem;font-weight:700;color:#00B4D8;margin-top:8px'>Customer Intelligence</div>
+  <div style='font-size:0.75rem;color:#8B949E'>thelook eCommerce Analytics</div>
+</div><hr style='border-color:#21262D;margin:12px 0'>
+""", unsafe_allow_html=True)
+
+with st.sidebar:
     st.markdown("**📅 Date Range**")
     c1, c2 = st.columns(2)
-    with c1: d_from = st.date_input("From", value=date(2022, 1, 1), label_visibility="collapsed")
-    with c2: d_to   = st.date_input("To",   value=date.today(),     label_visibility="collapsed")
+    with c1: d_from = st.date_input("From", value=min_dt, label_visibility="collapsed")
+    with c2: d_to   = st.date_input("To",   value=max_dt, label_visibility="collapsed")
 
     gran = st.radio("Granularity", ["Monthly", "Weekly"], horizontal=True)
 
@@ -266,13 +287,6 @@ with st.sidebar:
     st.markdown("""<hr style='border-color:#21262D'>
     <div style='font-size:0.72rem;color:#8B949E;text-align:center'>
     📡 PostgreSQL · thelook_ecommerce</div>""", unsafe_allow_html=True)
-
-# ── ENGINE ───────────────────────────────────────────────────────────────────
-try:
-    engine = get_engine()
-except Exception as e:
-    st.error(f"❌ DB connection failed: {e}")
-    st.stop()
 
 # ── HEADER ───────────────────────────────────────────────────────────────────
 st.markdown(f"""
