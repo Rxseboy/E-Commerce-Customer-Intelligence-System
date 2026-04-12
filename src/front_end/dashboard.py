@@ -219,12 +219,16 @@ def theme(fig, h=None):
 
 
 def fmt_money(v):
+    if pd.isna(v) or v is None: return "$0"
+    v = float(v)
     if v >= 1e6: return f"${v/1e6:.1f}M"
     if v >= 1e3: return f"${v/1e3:.1f}K"
     return f"${v:.0f}"
 
 
 def fmt_num(v):
+    if pd.isna(v) or v is None: return "0"
+    v = float(v)
     if v >= 1e6: return f"{v/1e6:.1f}M"
     if v >= 1e3: return f"{v/1e3:.1f}K"
     return str(int(v))
