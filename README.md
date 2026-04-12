@@ -1,3 +1,14 @@
+---
+title: E-Commerce Customer Intelligence System
+emoji: 🚀
+colorFrom: blue
+colorTo: green
+sdk: streamlit
+sdk_version: "1.32.0"
+app_file: app.py
+pinned: false
+---
+
 # E-Commerce Customer Intelligence System 🛍️
 
 An end-to-end Machine Learning Operations (MLOps) and Customer Intelligence pipeline that extracts data from BigQuery, models customer segments and churn probabilities using Machine Learning, and visualizes insights on a responsive Streamlit dashboard.
