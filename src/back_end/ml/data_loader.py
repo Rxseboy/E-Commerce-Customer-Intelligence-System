@@ -12,11 +12,19 @@ load_dotenv()
 
 
 def get_engine():
-    u    = os.getenv("DB_USER", "postgres")
+    """
+    Buat SQLAlchemy engine dari .env.
+    Prioritas: DATABASE_URL > DB_USER/DB_PASSWORD/DB_HOST/...
+    """
+    database_url = os.getenv("DATABASE_URL")
+    if database_url:
+        return create_engine(database_url, pool_pre_ping=True)
+
+    u    = os.getenv("DB_USER",     "postgres")
     p    = os.getenv("DB_PASSWORD", "")
-    h    = os.getenv("DB_HOST", "localhost")
-    port = os.getenv("DB_PORT", "5432")
-    db   = os.getenv("DB_NAME", "thelook_ecommerce")
+    h    = os.getenv("DB_HOST",     "localhost")
+    port = os.getenv("DB_PORT",     "5432")
+    db   = os.getenv("DB_NAME",     "postgres")
     return create_engine(f"postgresql://{u}:{p}@{h}:{port}/{db}", pool_pre_ping=True)
 
 

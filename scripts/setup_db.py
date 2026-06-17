@@ -12,6 +12,8 @@ import os
 import logging
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
+import warnings
+warnings.filterwarnings("ignore", category=UserWarning)
 
 # Load .env otomatis dari root folder (satu tingkat di atas folder scripts)
 env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".env"))

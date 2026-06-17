@@ -1,302 +1,117 @@
 """
 api/main.py
 FastAPI — Customer Intelligence System
-Endpoints: /health, /predict/churn, /predict/segment, /customers/top, /insights
 """
 
 import os
 import sys
-import joblib
-import numpy as np
-import pandas as pd
-from typing import Optional
-from datetime import datetime
-
-from fastapi import FastAPI, HTTPException
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
 
 # Add project root to path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+sys.path.insert(0, PROJECT_ROOT)
 
-from src.back_end.ml.data_loader import get_engine, load_orders
-from src.back_end.ml.features    import create_rfm, create_churn_label
+from src.back_end.api.services.model_cache import ModelCache
 
-# ── APP SETUP ─────────────────────────────────────────────────────────────────
+# Import Routers
+from src.back_end.api.routers import health, predictions, analytics, rag, monitoring
+
+_model_cache = ModelCache()
+
+try:
+    from slowapi import Limiter, _rate_limit_exceeded_handler
+    from slowapi.util import get_remote_address
+    from slowapi.errors import RateLimitExceeded
+    limiter = Limiter(key_func=get_remote_address)
+    _RATE_LIMIT_AVAILABLE = True
+except ImportError:
+    limiter = None
+    _RATE_LIMIT_AVAILABLE = False
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Application lifespan: warm up caches on startup so the first
+    API call does not block waiting for model/RFM data to load.
+    """
+    try:
+        _model_cache.get_rfm()
+        print("[API] \u2705 RFM cache loaded")
+    except Exception as e:
+        print(f"[API] \u26a0\ufe0f  RFM cache load failed: {e}")
+
+    try:
+        _model_cache.get_rag_assistant()
+        print("[API] \u2705 RAG assistant initialized")
+    except Exception as e:
+        print(f"[API] \u26a0\ufe0f  RAG init failed: {e}")
+    yield
+
+
 app = FastAPI(
     title="Customer Intelligence System API",
     description="""
-## 🛒 End-to-End Customer Intelligence System
+## \U0001f6d2 E-Commerce Customer Intelligence System \u2014 Production API
 
-REST API untuk:
-- **Churn Prediction** — Prediksi apakah customer akan churn
-- **Customer Segmentation** — Klasifikasi RFM segment
-- **Business Insights** — Key metrics dari data warehouse
-
-**Data Source**: BigQuery → PostgreSQL (thelook eCommerce)
-**Model**: XGBoost Churn + KMeans Segmentation
+### Capabilities
+- **Churn Prediction** \u2014 XGBoost model
+- **Customer Segmentation** \u2014 RFM-based clustering
+- **AI Insight Assistant** \u2014 Natural language querying (RAG)
+- **Drift Monitoring** \u2014 Data distribution health status
+- **Product Analytics** \u2014 Revenue, category, and brand breakdowns
     """,
-    version="1.0.0",
+    version="3.0.0",
     contact={"name": "Rizqi Fajar", "email": "rizqyfajar99@gmail.com"},
+    lifespan=lifespan,
 )
+
+if _RATE_LIMIT_AVAILABLE:
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["*", "X-API-Key", "Content-Type", "Accept", "Authorization"],
+    expose_headers=["X-API-Key"],
 )
 
-# ── SCHEMAS ───────────────────────────────────────────────────────────────────
-class CustomerRFM(BaseModel):
-    recency:         float = Field(..., description="Days since last purchase", example=45)
-    frequency:       float = Field(..., description="Number of orders", example=3)
-    monetary:        float = Field(..., description="Total spend ($)", example=250.0)
-    avg_order_value: Optional[float] = Field(None, description="Average order value ($)", example=83.3)
+try:
+    from prometheus_fastapi_instrumentator import Instrumentator
+    Instrumentator().instrument(app).expose(app)
+except ImportError:
+    print("[API] prometheus-fastapi-instrumentator not installed, metrics disabled.")
+
+# Register Routers
+app.include_router(health.router)
+app.include_router(predictions.router)
+app.include_router(analytics.router)
+app.include_router(rag.router)
+app.include_router(monitoring.router)
 
 
-class ChurnResponse(BaseModel):
-    churn_probability: float
-    risk_level:        str
-    prediction:        str
-    recency_days:      float
-    message:           str
-
-
-class SegmentResponse(BaseModel):
-    segment:   str
-    rfm_score: float
-    r_score:   int
-    f_score:   int
-    m_score:   int
-    action:    str
-
-
-class InsightResponse(BaseModel):
-    total_customers:    int
-    total_revenue:      float
-    avg_monetary:       float
-    avg_recency_days:   float
-    churn_rate_pct:     float
-    pareto_top20_pct:   float
-    generated_at:       str
-
-
-# ── GLOBAL STATE ──────────────────────────────────────────────────────────────
-_rfm_cache: Optional[pd.DataFrame] = None
-_churn_model = None
-
-PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-MODEL_PATH = os.path.join(PROJECT_ROOT, "models", "churn_model.pkl")
-
-def load_rfm_cache():
-    """Load or compute RFM data."""
-    global _rfm_cache
-    if _rfm_cache is not None:
-        return _rfm_cache
-
-    csv_path = os.path.join(PROJECT_ROOT, "data", "processed", "customer_scores.csv")
-    if os.path.exists(csv_path):
-        _rfm_cache = pd.read_csv(csv_path)
-        return _rfm_cache
-
-    # Recompute from DB
-    engine = get_engine()
-    df = load_orders(engine)
-    rfm = create_rfm(df)
-    rfm = create_churn_label(rfm)
-    _rfm_cache = rfm
-    return _rfm_cache
-
-
-def get_churn_model():
-    """Load churn model from disk."""
-    global _churn_model
-    if _churn_model is not None:
-        return _churn_model
-    if os.path.exists(MODEL_PATH):
-        _churn_model = joblib.load(MODEL_PATH)
-        return _churn_model
-    return None
-
-
-# ── ENDPOINTS ─────────────────────────────────────────────────────────────────
 @app.get("/", tags=["Root"])
 def root():
     return {
-        "message": "E-Commerce Customer Intelligence System API",
-        "version": "1.0.0",
+        "message": "E-Commerce Customer Intelligence System API v3.0",
         "status": "running",
         "docs": "/docs",
-        "endpoints": ["/health", "/predict/churn", "/predict/segment", "/customers/top", "/insights"],
     }
 
 
-@app.get("/health", tags=["Health"])
-def health():
-    model_ready = os.path.exists(MODEL_PATH)
-    data_ready  = os.path.exists(
-        os.path.join(os.path.dirname(__file__), "..", "outputs", "customer_scores.csv")
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.environ.get("PORT", 8000))
+    host = os.environ.get("HOST", "0.0.0.0")
+    print(f"[API] Starting Customer Intelligence API on http://{host}:{port}")
+    uvicorn.run(
+        "src.back_end.api.main:app",
+        host=host,
+        port=port,
+        reload=False,
+        log_level="info",
     )
-    return {
-        "status":      "healthy",
-        "model_ready": model_ready,
-        "data_ready":  data_ready,
-        "timestamp":   datetime.utcnow().isoformat(),
-    }
-
-
-@app.post("/predict/churn", response_model=ChurnResponse, tags=["Predictions"])
-def predict_churn(customer: CustomerRFM):
-    """
-    Prediksi churn probability untuk satu customer.
-
-    - **recency**: Hari sejak terakhir beli (makin tinggi = makin berisiko)
-    - **frequency**: Jumlah total order
-    - **monetary**: Total spend ($)
-    """
-    model = get_churn_model()
-
-    if model is None:
-        # Fallback: rule-based prediction
-        churn_prob = min(1.0, customer.recency / 365)
-    else:
-        aov = customer.avg_order_value or (customer.monetary / max(customer.frequency, 1))
-        features = np.array([[customer.recency, customer.frequency, customer.monetary, aov]])
-        churn_prob = float(model.predict_proba(features)[0][1])
-
-    if churn_prob >= 0.6:
-        risk = "🔴 High"
-        prediction = "CHURN"
-        message = "Customer berisiko tinggi churn. Kirim promo re-engagement segera."
-    elif churn_prob >= 0.3:
-        risk = "🟡 Medium"
-        prediction = "AT RISK"
-        message = "Customer menunjukkan tanda-tanda penurunan. Monitor closely."
-    else:
-        risk = "🟢 Low"
-        prediction = "RETAINED"
-        message = "Customer aktif dan cenderung tetap loyal."
-
-    return ChurnResponse(
-        churn_probability=round(churn_prob, 4),
-        risk_level=risk,
-        prediction=prediction,
-        recency_days=customer.recency,
-        message=message,
-    )
-
-
-@app.post("/predict/segment", response_model=SegmentResponse, tags=["Predictions"])
-def predict_segment(customer: CustomerRFM):
-    """
-    Tentukan RFM segment untuk satu customer berdasarkan scoring kuantil.
-    """
-    # Load RFM untuk mendapat distribusi referensi
-    rfm = load_rfm_cache()
-
-    # Hitung skor relatif terhadap distribusi
-    r_score = int(pd.qcut(
-        [customer.recency] + rfm["recency"].tolist(), q=5, labels=[5,4,3,2,1], duplicates="drop"
-    )[0])
-    f_score = int(pd.qcut(
-        [customer.frequency] + rfm["frequency"].tolist(), q=5, labels=[1,2,3,4,5], duplicates="drop"
-    )[0])
-    m_score = int(pd.qcut(
-        [customer.monetary] + rfm["monetary"].tolist(), q=5, labels=[1,2,3,4,5], duplicates="drop"
-    )[0])
-    rfm_score = r_score + f_score + m_score
-
-    if rfm_score >= 13:
-        segment = "🏆 Champion"
-        action  = "VIP treatment, early access, loyalty rewards"
-    elif rfm_score >= 10:
-        segment = "💚 Loyal"
-        action  = "Upsell & cross-sell, referral program"
-    elif rfm_score >= 7:
-        segment = "🌱 Potential"
-        action  = "Nurture with personalized offers, free shipping threshold"
-    elif rfm_score >= 4:
-        segment = "⚠️ At Risk"
-        action  = "Win-back campaign, discount voucher, personal outreach"
-    else:
-        segment = "❌ Lost"
-        action  = "Last-chance promotion or deprioritize marketing spend"
-
-    return SegmentResponse(
-        segment=segment,
-        rfm_score=float(rfm_score),
-        r_score=r_score, f_score=f_score, m_score=m_score,
-        action=action,
-    )
-
-
-@app.get("/customers/top", tags=["Analytics"])
-def get_top_customers(limit: int = 10):
-    """Top N customers berdasarkan total revenue."""
-    rfm = load_rfm_cache()
-    cols = ["customer_id", "recency", "frequency", "monetary"]
-    if "segment" in rfm.columns:
-        cols.append("segment")
-    if "churn_probability" in rfm.columns:
-        cols.append("churn_probability")
-
-    top = rfm.nlargest(limit, "monetary")[cols].copy()
-    top["monetary"] = top["monetary"].round(2)
-    return {"count": limit, "customers": top.to_dict(orient="records")}
-
-
-@app.get("/insights", response_model=InsightResponse, tags=["Analytics"])
-def get_insights():
-    """Key business metrics dari seluruh customer base."""
-    rfm = load_rfm_cache()
-    n   = len(rfm)
-    top20n = max(1, int(n * 0.2))
-    top20_rev = rfm.nlargest(top20n, "monetary")["monetary"].sum()
-    pareto_pct = top20_rev / rfm["monetary"].sum() * 100
-
-    churn_rate = rfm["churn"].mean() * 100 if "churn" in rfm.columns else 0.0
-
-    return InsightResponse(
-        total_customers=n,
-        total_revenue=round(float(rfm["monetary"].sum()), 2),
-        avg_monetary=round(float(rfm["monetary"].mean()), 2),
-        avg_recency_days=round(float(rfm["recency"].mean()), 1),
-        churn_rate_pct=round(churn_rate, 1),
-        pareto_top20_pct=round(pareto_pct, 1),
-        generated_at=datetime.utcnow().isoformat(),
-    )
-
-
-@app.get("/segments/summary", tags=["Analytics"])
-def get_segment_summary():
-    """Distribusi customer per segment."""
-    rfm = load_rfm_cache()
-    if "segment" not in rfm.columns:
-        raise HTTPException(status_code=404, detail="Run ML pipeline first: python models/run_all.py")
-
-    summary = (
-        rfm.groupby("segment")
-        .agg(
-            customers=("customer_id", "count"),
-            avg_recency=("recency", "mean"),
-            avg_frequency=("frequency", "mean"),
-            avg_monetary=("monetary", "mean"),
-            total_revenue=("monetary", "sum"),
-        )
-        .round(2)
-        .reset_index()
-    )
-    summary["revenue_share_pct"] = (summary["total_revenue"] / rfm["monetary"].sum() * 100).round(1)
-    return {"segments": summary.to_dict(orient="records")}
-
-
-# ── SAVE MODEL ON STARTUP (if CSV exists but model not saved) ─────────────────
-@app.on_event("startup")
-def startup():
-    """Pre-load RFM cache on startup."""
-    try:
-        load_rfm_cache()
-        print("[API] RFM cache loaded successfully")
-    except Exception as e:
-        print(f"[API] Warning: {e}")

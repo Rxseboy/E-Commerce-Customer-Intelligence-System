@@ -51,13 +51,18 @@ def connect_db(
     password = password or os.getenv("DB_PASSWORD", "")
     host     = host     or os.getenv("DB_HOST",     "localhost")
     port     = port     or os.getenv("DB_PORT",     "5432")
-    dbname   = dbname   or os.getenv("DB_NAME",     "ecommerce_dw")
+    dbname   = dbname   or os.getenv("DB_NAME",     "postgres")
 
-    if not password:
-        raise ValueError("DB_PASSWORD tidak ditemukan di environment variables!")
+    # Jika DATABASE_URL sudah ada, gunakan langsung
+    database_url = os.getenv("DATABASE_URL")
+    if database_url:
+        url = database_url
+    else:
+        if not password:
+            raise ValueError("DB_PASSWORD tidak ditemukan di environment variables!")
+        url = f"postgresql://{user}:{password}@{host}:{port}/{dbname}"
 
-    url = f"postgresql://{user}:{password}@{host}:{port}/{dbname}"
-    engine = create_engine(url, echo=False)
+    engine = create_engine(url, pool_pre_ping=True)
 
     with engine.connect() as conn:
         conn.execute(text("SELECT 1"))
@@ -74,15 +79,23 @@ def load_data(
 ) -> None:
     """Menyimpan DataFrame ke tabel PostgreSQL (batch insert)."""
     logger.info(f"  Loading '{table_name}' ({len(df):,} baris)...")
-    df.to_sql(
-        table_name,
-        engine,
-        if_exists=if_exists,
-        index=False,
-        chunksize=chunksize,
-        method="multi"
-    )
+    # Gunakan koneksi eksplisit + BEGIN/COMMIT agar SQLAlchemy 2.x
+    # bisa rollback() ketika ada error di tengah batch insert.
+    with engine.begin() as conn:
+        try:
+            df.to_sql(
+                table_name,
+                conn,
+                if_exists=if_exists,
+                index=False,
+                chunksize=chunksize,
+                method="multi"
+            )
+        except Exception:
+            # engine.begin() otomatis rollback ketika exception muncul
+            raise
     logger.info(f"    ✅ '{table_name}' berhasil disimpan")
+
 
 
 def get_max_date(table: str, date_col: str, engine: Engine):
@@ -120,8 +133,9 @@ def load_incremental(
     if max_existing is None:
         # Tabel belum ada → full load
         logger.info(f"  [{table_name}] Full load: {len(df):,} baris")
-        df.to_sql(table_name, engine, if_exists="replace",
-                  index=False, chunksize=chunksize, method="multi")
+        with engine.begin() as conn:
+            df.to_sql(table_name, conn, if_exists="replace",
+                      index=False, chunksize=chunksize, method="multi")
         return len(df)
 
     # Filter hanya baris baru
@@ -132,10 +146,12 @@ def load_incremental(
         logger.info(f"  [{table_name}] Tidak ada data baru (max={max_existing})")
         return 0
 
-    new_rows.to_sql(table_name, engine, if_exists="append",
-                    index=False, chunksize=chunksize, method="multi")
+    with engine.begin() as conn:
+        new_rows.to_sql(table_name, conn, if_exists="append",
+                        index=False, chunksize=chunksize, method="multi")
     logger.info(f"  [{table_name}] Incremental: +{len(new_rows):,} baris (max={max_existing})")
     return len(new_rows)
+
 
 
 def load_all(

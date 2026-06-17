@@ -33,7 +33,18 @@ from sklearn.metrics import (
 )
 from xgboost import XGBClassifier
 
+# ── MLflow Experiment Tracking ────────────────────────────────────────────────
+try:
+    import mlflow
+    import mlflow.sklearn
+    import mlflow.xgboost
+    _MLFLOW_AVAILABLE = True
+except ImportError:
+    _MLFLOW_AVAILABLE = False
+
 logger = logging.getLogger(__name__)
+
+MLFLOW_EXPERIMENT = "customer-churn-prediction"
 
 # ── FEATURE SET (NO RECENCY — prevents data leakage) ─────────────────────────
 CHURN_FEATURES = [
@@ -187,7 +198,73 @@ def train_churn_model(
         "report": classification_report(y_test, best["y_pred"], output_dict=True),
     }
 
+    # ── MLflow Tracking ───────────────────────────────────────────────────────
+    _log_to_mlflow(best_name, best_model, metrics, feat_cols, output_dir)
+
     return best_model, metrics
+
+
+def _log_to_mlflow(model_name: str, model, metrics: dict, feat_cols: list, output_dir: str) -> None:
+    """Log experiment ke MLflow. Gracefully skip bila MLflow tidak tersedia."""
+    if not _MLFLOW_AVAILABLE:
+        logger.warning("[churn] MLflow not installed. Skipping experiment tracking.\n"
+                       "Install with: pip install mlflow>=2.0.0")
+        _log_metrics_json(metrics, output_dir)
+        return
+
+    try:
+        mlflow.set_experiment(MLFLOW_EXPERIMENT)
+        with mlflow.start_run(run_name=f"churn_{model_name.lower().replace(' ', '_')}"):
+            # Params
+            mlflow.log_params({
+                "model_name":      model_name,
+                "features":        ",".join(feat_cols),
+                "n_features":      len(feat_cols),
+            })
+            # Metrics
+            mlflow.log_metrics({
+                "auc":             metrics["auc"],
+                "cv_auc":          metrics["cv_auc"],
+                "accuracy":        metrics["accuracy"],
+                "precision":       metrics["precision"],
+                "recall":          metrics["recall"],
+                "f1":              metrics["f1"],
+            })
+            # Artifacts: plots
+            for fname in ["roc_comparison.png", "confusion_matrix.png", "feature_importance.png"]:
+                fpath = os.path.join(output_dir, fname)
+                if os.path.exists(fpath):
+                    mlflow.log_artifact(fpath, artifact_path="plots")
+            # Model artifact
+            if model_name == "XGBoost":
+                mlflow.xgboost.log_model(model, artifact_path="model")
+            else:
+                mlflow.sklearn.log_model(model, artifact_path="model")
+        logger.info(f"[churn] MLflow run logged: experiment='{MLFLOW_EXPERIMENT}'")
+    except Exception as exc:
+        logger.warning(f"[churn] MLflow logging failed: {exc}")
+        _log_metrics_json(metrics, output_dir)
+
+
+def _log_metrics_json(metrics: dict, output_dir: str) -> None:
+    """Fallback: simpan metrics ke JSON bila MLflow tidak tersedia."""
+    import json
+    from datetime import datetime
+    safe = {k: v for k, v in metrics.items() if k not in ["all_results", "report", "features"]}
+    safe["logged_at"] = datetime.utcnow().isoformat()
+    log_path = os.path.join(output_dir, "experiment_log.json")
+    # Append ke file JSON (list of runs)
+    runs = []
+    if os.path.exists(log_path):
+        try:
+            with open(log_path, "r") as f:
+                runs = json.load(f)
+        except Exception:
+            runs = []
+    runs.append(safe)
+    with open(log_path, "w") as f:
+        json.dump(runs, f, indent=2)
+    logger.info(f"[churn] Metrics (fallback) saved → {log_path}")
 
 
 def _print_comparison_table(results: dict) -> None:

@@ -12,7 +12,7 @@
 
 x-airflow-common: &airflow-common
   build: .
-  image: ecommerce-airflow:2.9.1
+  image: ecommerce-v2-airflow:2.9.1
   environment:
     # Airflow Core
     &airflow-common-env
@@ -28,7 +28,7 @@ x-airflow-common: &airflow-common
     AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-ecommerce-portfolio-secret-key-2024}
     AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
 
-    # Admin user (Airflow 3.x — dibuat otomatis oleh standalone)
+    # Admin user
     _AIRFLOW_WWW_USER_CREATE: "true"
     _AIRFLOW_WWW_USER_USERNAME: admin
     _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-admin}
@@ -37,27 +37,34 @@ x-airflow-common: &airflow-common
     _AIRFLOW_WWW_USER_EMAIL: admin@example.com
     _AIRFLOW_WWW_USER_ROLE: Admin
 
-    # Python Path — agar 'from etl.extract import ...' bisa diimport
+    # Python Path — agar 'from src.back_end...' bisa diimport
     PYTHONPATH: /opt/airflow
 
     # Google BigQuery
     GOOGLE_APPLICATION_CREDENTIALS: /opt/airflow/key.json
 
-    # PostgreSQL DATA kamu di host machine
-    # host.docker.internal = alamat host dari dalam Docker container
-    DB_USER: ${DB_USER:-admin}
+    # Database Data Warehouse (dari .env)
+    DB_USER: ${DB_USER:-postgres}
     DB_PASSWORD: ${DB_PASSWORD:-admin}
     DB_HOST: ${DB_HOST:-host.docker.internal}
     DB_PORT: "${DB_PORT:-5432}"
-    DB_NAME: ${DB_NAME:-thelook_ecommerce}
+    DB_NAME: ${DB_NAME:-postgres}
+    DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:admin@host.docker.internal:5432/postgres}
+    DATABASE_URL_READONLY: ${DATABASE_URL_READONLY:-}
+
+    # MLflow
+    MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
 
   volumes:
     - ./dags:/opt/airflow/dags
+    - ./src:/opt/airflow/src
     - ./src/back_end/etl:/opt/airflow/etl
     - ./src/back_end/config:/opt/airflow/config
     - ./key.json:/opt/airflow/key.json
     - ./.env:/opt/airflow/.env
     - ./data:/opt/airflow/data
+    - ./models:/opt/airflow/models
+    - ./reports:/opt/airflow/reports
     - ./scripts:/opt/airflow/scripts
     - airflow-logs:/opt/airflow/logs
   depends_on:
@@ -70,7 +77,7 @@ services:
   # PostgreSQL untuk metadata Airflow (port 5433 agar tidak crash dengan PG kamu di 5432)
   postgres-airflow:
     image: postgres:15
-    container_name: airflow-metadata-db
+    container_name: airflow-metadata-db-v2
     environment:
       POSTGRES_USER: airflow
       POSTGRES_PASSWORD: airflow
@@ -89,14 +96,14 @@ services:
   # Airflow Init — jalankan SEKALI untuk setup DB dan user
   airflow-init:
     <<: *airflow-common
-    container_name: airflow-init
+    container_name: airflow-init-v2
     entrypoint: [ "/bin/bash", "/opt/airflow/scripts/init_airflow.sh" ]
     restart: "no"
 
   # Airflow Standalone — menjalankan webserver + scheduler + api-server sekaligus
   airflow-webserver:
     <<: *airflow-common
-    container_name: airflow-webserver
+    container_name: airflow-webserver-v2
     command: standalone
     ports:
       - "8080:8080"
@@ -113,49 +120,66 @@ services:
   # ==============================================================================
   api:
     build: .
-    container_name: customer-intelligence-api
-    command: ["uvicorn", "src.back_end.api.main:app", "--host", "0.0.0.0", "--port", "10000"]
+    container_name: customer-intelligence-api-v2
+    command: [ "uvicorn", "src.back_end.api.main:app", "--host", "0.0.0.0", "--port", "10000" ]
     ports:
       - "10000:10000"
     environment:
+      - PYTHONPATH=/opt/airflow
       - GOOGLE_APPLICATION_CREDENTIALS=/opt/airflow/key.json
       - DB_USER=${DB_USER:-postgres}
       - DB_PASSWORD=${DB_PASSWORD:-admin}
-      - DB_HOST=${DB_HOST:-postgres-datawarehouse}     # Mengarah ke DB lokal jika Supabase tidak digunakan
+      - DB_HOST=${DB_HOST:-postgres-datawarehouse-v2}
       - DB_PORT=${DB_PORT:-5432}
-      - DB_NAME=${DB_NAME:-thelook_ecommerce}
+      - DB_NAME=${DB_NAME:-postgres}
+      - DATABASE_URL=${DATABASE_URL:-}
+      - DATABASE_URL_READONLY=${DATABASE_URL_READONLY:-}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - MLFLOW_TRACKING_URI=${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+      - API_KEY=${API_KEY:-your-secure-api-key-here}
     volumes:
       - ./key.json:/opt/airflow/key.json
       - ./.env:/opt/airflow/.env
       - ./data:/opt/airflow/data
       - ./models:/opt/airflow/models
+      - ./reports:/opt/airflow/reports
       - ./src:/opt/airflow/src
+    depends_on:
+      - mlflow
     restart: unless-stopped
 
   # ==============================================================================
-  # 📊 STREAMLIT DASHBOARD
+  # 🌐 REACT FRONTEND
+  # The React/Vite dashboard (src/frontend/) is run separately in dev mode.
+  #
+  #   cd src/frontend
+  #   npm install
+  #   npm run dev        → http://localhost:5173
+  #
+  # For production, build and serve statically:
+  #   npm run build      → dist/ folder served via nginx or Vercel
   # ==============================================================================
-  dashboard:
-    build: .
-    container_name: customer-intelligence-dashboard
-    command: ["streamlit", "run", "src/front_end/dashboard.py", "--server.port=8501", "--server.address=0.0.0.0"]
+
+
+  # ==============================================================================
+  # 🔬 MLFLOW TRACKING SERVER
+  # Buka http://localhost:5000 untuk inspect experiment runs
+  # ==============================================================================
+  mlflow:
+    image: python:3.11-slim
+    container_name: mlflow-tracking-v2
+    command: >
+      bash -c "pip install mlflow psycopg2-binary -q &&
+               mlflow server
+               --backend-store-uri sqlite:///mlflow/mlflow.db
+               --default-artifact-root /mlflow/artifacts
+               --host 0.0.0.0
+               --port 5000"
     ports:
-      - "8501:8501"
-    environment:
-      - GOOGLE_APPLICATION_CREDENTIALS=/opt/airflow/key.json
-      - DB_USER=${DB_USER:-postgres}
-      - DB_PASSWORD=${DB_PASSWORD:-admin}
-      - DB_HOST=${DB_HOST:-postgres-datawarehouse}
-      - DB_PORT=${DB_PORT:-5432}
-      - DB_NAME=${DB_NAME:-thelook_ecommerce}
-    depends_on:
-      - api
+      - "5000:5000"
     volumes:
-      - ./key.json:/opt/airflow/key.json
-      - ./.env:/opt/airflow/.env
-      - ./data:/opt/airflow/data
-      - ./models:/opt/airflow/models
-      - ./src:/opt/airflow/src
+      - mlflow-data:/mlflow
     restart: unless-stopped
 
   # ==============================================================================
@@ -165,7 +189,7 @@ services:
   # ==============================================================================
   postgres-datawarehouse:
     image: postgres:15
-    container_name: postgres-datawarehouse
+    container_name: postgres-datawarehouse-v2
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-admin}
@@ -180,3 +204,4 @@ volumes:
   postgres-airflow-data:
   airflow-logs:
   postgres-warehouse-data:
+  mlflow-data:

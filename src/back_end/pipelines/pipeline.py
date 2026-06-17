@@ -11,13 +11,21 @@ Alur:
 """
 
 import os
+import sys
 import time
 import logging
 from datetime import datetime
 from dotenv import load_dotenv
+import warnings
+warnings.filterwarnings("ignore", category=UserWarning)
+
+# Masukkan root directory ke sys.path agar module 'src' terbaca
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
 
 # Load .env PERTAMA sebelum import modul lain (dari root project)
-load_dotenv(dotenv_path=os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".env")))
+load_dotenv(dotenv_path=os.path.join(PROJECT_ROOT, ".env"))
 
 from src.back_end.etl.extract import extract_all_tables
 from src.back_end.etl.transform import run_transform
